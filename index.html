@@ -719,8 +719,32 @@
           <span id="kahoot-sync-indicator" class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 font-bold">
             已集結 0 人
           </span>
+          <button id="kahoot-host-abort-btn" type="button" onclick="kahootRequestAbort()" class="hidden px-3 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/60 text-rose-200 font-black text-xs transition">
+            🛑 中斷遊戲
+          </button>
         </div>
       </div>
+
+      <!-- 主持人中斷遊戲二次確認列（取代瀏覽器 confirm） -->
+      <div id="kahoot-abort-confirm-bar" class="hidden p-3.5 rounded-2xl bg-rose-950/85 border border-rose-400/70 flex flex-wrap items-center justify-between gap-2.5 text-xs shadow-lg">
+        <div class="font-bold text-rose-100">
+          ⚠️ 主持人中斷確認：請選擇要「歸零返回待機室」或「提前結算目前排名」？
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button type="button" onclick="kahootConfirmAbortToLobby()" class="px-3 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-slate-950 font-black transition">
+            🔄 中斷並歸零返回待機室
+          </button>
+          <button type="button" onclick="kahootConfirmAbortToFinished()" class="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black transition">
+            🏆 提前結算目前排名
+          </button>
+          <button type="button" onclick="kahootCancelAbort()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold transition">
+            繼續進行
+          </button>
+        </div>
+      </div>
+
+      <!-- 系統通知橫幅（例如主持人中斷遊戲時通知全體參賽者） -->
+      <div id="kahoot-system-notice" class="hidden p-3 rounded-xl bg-amber-950/75 border border-amber-400/60 text-amber-200 text-xs font-bold text-center"></div>
 
       <!-- 階段 A：集結待機室 (Lobby) -->
       <div id="kahoot-view-lobby" class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
@@ -926,6 +950,19 @@
             </button>
           </div>
         </div>
+
+        <!-- 主持人賽中快捷控制列（答題階段隨時可揭曉或中斷） -->
+        <div id="kahoot-question-host-bar" class="hidden p-2.5 rounded-xl bg-slate-900/90 border border-amber-400/45 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span class="font-bold text-amber-200">👑 主持人即時控制：</span>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" onclick="kahootForceRevealLeaderboard()" class="px-3 py-1.5 rounded-lg bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/60 text-amber-200 font-black transition">
+              ⏭️ 立即結束本題並揭曉排名
+            </button>
+            <button type="button" onclick="kahootRequestAbort()" class="px-3 py-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/60 text-rose-200 font-black transition">
+              🛑 中斷本局遊戲
+            </button>
+          </div>
+        </div>
       </div>
 
       <!-- 階段 C：本題解析與即時全場排名揭曉 (Leaderboard) -->
@@ -938,9 +975,12 @@
             <div id="kahoot-lb-result-detail" class="text-xs text-slate-300 leading-relaxed">-</div>
           </div>
 
-          <div id="kahoot-lb-host-actions" class="hidden pt-1">
+          <div id="kahoot-lb-host-actions" class="hidden pt-1 space-y-2">
             <button id="kahoot-btn-next-q" type="button" onclick="kahootNextQuestion()" class="cyber-btn w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-cyan-400 to-emerald-400 text-slate-950 font-black text-sm sm:text-base shadow-lg">
               ➡️ 同步進入下一題
+            </button>
+            <button type="button" onclick="kahootRequestAbort()" class="w-full py-2 px-4 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/50 text-rose-200 font-bold text-xs transition">
+              🛑 中斷本局遊戲
             </button>
           </div>
 
@@ -3772,6 +3812,8 @@ service cloud.firestore {
       session.currentIndex = 0;
       session.status = "question";
       session.questionStartTime = Date.now();
+      session.lastSystemNotice = "";
+      session.lastSystemNoticeAt = 0;
 
       simulateBotAnswersForQuestion(session, 0);
       persistKahootSession(session);
@@ -3900,6 +3942,75 @@ service cloud.firestore {
         session.questionStartTime = Date.now();
         simulateBotAnswersForQuestion(session, session.currentIndex);
       }
+      persistKahootSession(session);
+    };
+
+    window.kahootRequestAbort = function () {
+      const session = kahootState.session;
+      const myId = getKahootMyPlayerId();
+      if (!session || !kahootState.isHostVerified || session.hostId !== myId) return;
+      if (session.status !== "question" && session.status !== "leaderboard") return;
+      SoundFX.click();
+      const confirmBar = document.getElementById("kahoot-abort-confirm-bar");
+      if (confirmBar) confirmBar.classList.remove("hidden");
+    };
+
+    window.kahootCancelAbort = function () {
+      SoundFX.click();
+      const confirmBar = document.getElementById("kahoot-abort-confirm-bar");
+      if (confirmBar) confirmBar.classList.add("hidden");
+    };
+
+    window.kahootConfirmAbortToLobby = function () {
+      const session = kahootState.session;
+      const myId = getKahootMyPlayerId();
+      if (!session || !kahootState.isHostVerified || session.hostId !== myId) return;
+      SoundFX.wrong();
+      stopKahootTimer();
+
+      const confirmBar = document.getElementById("kahoot-abort-confirm-bar");
+      if (confirmBar) confirmBar.classList.add("hidden");
+
+      Object.values(session.players).forEach((p) => {
+        p.score = 0;
+        p.streak = 0;
+        p.correctCount = 0;
+        p.lastDelta = 0;
+        p.answeredIndex = -1;
+        p.lastCorrect = false;
+      });
+
+      session.matchId = `match_${Date.now()}`;
+      session.status = "lobby";
+      session.questions = [];
+      session.currentIndex = 0;
+      session.questionStartTime = 0;
+      session.lastSystemNotice = "⚠️ 主持人已中斷本局競賽，全員已歸零返回待機室。";
+      session.lastSystemNoticeAt = Date.now();
+
+      kahootState.localSubmittedIndex = -1;
+      kahootState.lastRenderedQIdx = -1;
+      kahootState.localAnode = null;
+      kahootState.localCathode = null;
+      kahootState.recordedMatchId = null;
+
+      persistKahootSession(session);
+    };
+
+    window.kahootConfirmAbortToFinished = function () {
+      const session = kahootState.session;
+      const myId = getKahootMyPlayerId();
+      if (!session || !kahootState.isHostVerified || session.hostId !== myId) return;
+      SoundFX.click();
+      stopKahootTimer();
+
+      const confirmBar = document.getElementById("kahoot-abort-confirm-bar");
+      if (confirmBar) confirmBar.classList.add("hidden");
+
+      session.status = "finished";
+      session.lastSystemNotice = "🏁 主持人已提前結束本局競賽並結算目前排名。";
+      session.lastSystemNoticeAt = Date.now();
+
       persistKahootSession(session);
     };
 
@@ -4041,6 +4152,28 @@ service cloud.firestore {
         waitStatusEl.textContent = session.hostName
           ? `目前主持人為「${session.hostName}」，請等待主持人開始，全場題目將自動同步出現。`
           : "目前尚未有主持人登入，請由老師輸入管理員密碼取得主持人控制權。";
+      }
+
+      const canAbort = isHost && (session.status === "question" || session.status === "leaderboard");
+      const abortBtn = document.getElementById("kahoot-host-abort-btn");
+      const abortConfirmBar = document.getElementById("kahoot-abort-confirm-bar");
+      const questionHostBar = document.getElementById("kahoot-question-host-bar");
+      if (abortBtn) abortBtn.classList.toggle("hidden", !canAbort);
+      if (abortConfirmBar && !canAbort) abortConfirmBar.classList.add("hidden");
+      if (questionHostBar) questionHostBar.classList.toggle("hidden", !(isHost && session.status === "question"));
+
+      const sysNoticeEl = document.getElementById("kahoot-system-notice");
+      if (sysNoticeEl) {
+        const hasRecentNotice =
+          Boolean(session.lastSystemNotice) &&
+          Date.now() - Number(session.lastSystemNoticeAt || 0) < 15000 &&
+          (session.status === "lobby" || session.status === "finished");
+        if (hasRecentNotice) {
+          sysNoticeEl.textContent = session.lastSystemNotice;
+          sysNoticeEl.classList.remove("hidden");
+        } else {
+          sysNoticeEl.classList.add("hidden");
+        }
       }
 
       const viewLobby = document.getElementById("kahoot-view-lobby");
